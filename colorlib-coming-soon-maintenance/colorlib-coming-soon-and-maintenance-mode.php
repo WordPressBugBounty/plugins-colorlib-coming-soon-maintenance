@@ -3,10 +3,10 @@
 * Plugin Name: Coming Soon & Maintenance Mode by Colorlib
 * Plugin URI: https://colorlib.com/
 * Description: Colorlib Coming Soon and Maintenance is a responsive coming soon WordPress plugin that comes with well designed coming soon page and lots of useful features including customization via Live Customizer, MailChimp integration, custom forms, and more.
-* Version: 1.4.0
+* Version: 1.4.1
 * Author: Colorlib
 * Author URI: https://colorlib.com/
-* Tested up to: 7.0
+* Tested up to: 7.1
 * Requires at least: 6.0
 * License: GPLv3 or later
 * License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -40,7 +40,7 @@ define( 'CCSM_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CCSM_URL', plugin_dir_url( __FILE__ ) );
 define( 'CCSM_PLUGIN_BASE', plugin_basename( __FILE__ ) );
 define( 'CCSM_FILE_', __FILE__ );
-define( 'CCSM_VERSION', '1.4.0' );
+define( 'CCSM_VERSION', '1.4.1' );
 
 // PHP version check
 if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {
@@ -112,6 +112,19 @@ function ccsm_force_redirect($should_force=false){
 }
 
 /**
+ * Whether the coming soon page is switched on at all, whoever is looking.
+ *
+ * @return bool
+ */
+function ccsm_is_enabled() {
+	$ccsm_options = get_option( 'ccsm_settings' );
+
+	return is_array( $ccsm_options )
+		&& isset( $ccsm_options['colorlib_coming_soon_activation'] )
+		&& '1' === $ccsm_options['colorlib_coming_soon_activation'];
+}
+
+/**
  * Whether the coming soon page should replace the site for the current visitor.
  *
  * This is the single source of truth for every guard in the plugin (the
@@ -121,13 +134,7 @@ function ccsm_force_redirect($should_force=false){
  * @return bool
  */
 function ccsm_is_active_for_visitor() {
-	$ccsm_options = get_option( 'ccsm_settings' );
-
-	if ( ! is_array( $ccsm_options ) ) {
-		return false;
-	}
-
-	if ( ! isset( $ccsm_options['colorlib_coming_soon_activation'] ) || '1' !== $ccsm_options['colorlib_coming_soon_activation'] ) {
+	if ( ! ccsm_is_enabled() ) {
 		return false;
 	}
 
@@ -285,7 +292,13 @@ function ccsm_guard_front_doors() {
 	add_filter( 'xmlrpc_methods', 'ccsm_filter_xmlrpc_methods' );
 
 	// wp-links-opml.php prints the blogroll and the WordPress version.
-	if ( isset( $GLOBALS['pagenow'] ) && 'wp-links-opml.php' === $GLOBALS['pagenow'] ) {
+	// wp-comments-post.php accepts a comment on any post ID and answers with a
+	// redirect to that post's permalink, so it both collects spam and
+	// enumerates the content the page is meant to hide. wp-trackback.php
+	// accepts pings the same way.
+	$closed_files = array( 'wp-links-opml.php', 'wp-comments-post.php', 'wp-trackback.php' );
+
+	if ( isset( $GLOBALS['pagenow'] ) && in_array( $GLOBALS['pagenow'], $closed_files, true ) ) {
 		ccsm_deny_request();
 	}
 
@@ -361,6 +374,54 @@ function ccsm_robots_txt( $output, $public ) {
 	return "User-agent: *\nDisallow: /\n";
 }
 
+/**
+ * Say in the admin bar that visitors are getting the placeholder page.
+ *
+ * Editors see straight through the page, so nothing else on screen tells
+ * them the site is still closed: it is easy to forget to reopen it, or to
+ * wonder why nobody else can see a change.
+ *
+ * @param WP_Admin_Bar $wp_admin_bar Admin bar instance.
+ */
+function ccsm_admin_bar_status( $wp_admin_bar ) {
+	if ( ! ccsm_is_enabled() || ccsm_is_active_for_visitor() ) {
+		return;
+	}
+
+	$title = 'maintenance' === ccsm_get_mode()
+		? __( 'Maintenance mode is on', 'colorlib-coming-soon-maintenance' )
+		: __( 'Coming soon page is on', 'colorlib-coming-soon-maintenance' );
+
+	$wp_admin_bar->add_node(
+		array(
+			'id'    => 'ccsm-status',
+			'title' => esc_html( $title ),
+			'href'  => current_user_can( 'manage_options' ) ? admin_url( 'admin.php?page=ccsm_settings' ) : false,
+			'meta'  => array( 'class' => 'ccsm-status' ),
+		)
+	);
+}
+add_action( 'admin_bar_menu', 'ccsm_admin_bar_status', 100 );
+
+/**
+ * Colour the admin bar status item so it reads as a warning.
+ */
+function ccsm_admin_bar_style() {
+	if ( ! is_admin_bar_showing() || ! ccsm_is_enabled() ) {
+		return;
+	}
+
+	// Selectors mirror core's .ab-top-menu > li rules so they win on hover too.
+	wp_add_inline_style(
+		'admin-bar',
+		'#wpadminbar .ab-top-menu > li.ccsm-status > .ab-item{background:#b32d2e;color:#fff}'
+		. '#wpadminbar .ab-top-menu > li.ccsm-status:hover > .ab-item,'
+		. '#wpadminbar .ab-top-menu > li.ccsm-status > .ab-item:focus{background:#8a2424;color:#fff}'
+	);
+}
+add_action( 'wp_enqueue_scripts', 'ccsm_admin_bar_style' );
+add_action( 'admin_enqueue_scripts', 'ccsm_admin_bar_style' );
+
 /* Coming Soon Redirect to Template */
 function ccsm_template_redirect() {
 
@@ -386,8 +447,13 @@ function ccsm_template_redirect() {
         if ($force || !$skip) {
 
             // Never let a page cache or CDN keep serving the placeholder after
-            // the site reopens.
+            // the site reopens. The headers cover proxies and CDNs; page cache
+            // plugins (WP Super Cache, W3 Total Cache, LiteSpeed and others)
+            // look for the constant instead.
             nocache_headers();
+            if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+                define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- name fixed by the cache plugins that read it.
+            }
 
             // A maintenance window is a temporary outage: 503 + Retry-After keeps
             // search engines from treating the placeholder as the site's content.
@@ -727,9 +793,23 @@ function ccsm_style_enqueue( $template_name ) {
 		$encript_styles = $template_styles[ $template_name ];
 	}
 
-	// Preconnect to the Google Fonts hosts (fonts are loaded per template below).
-	echo '<link rel="preconnect" href="https://fonts.googleapis.com">' . "\n";
-	echo '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' . "\n";
+	/**
+	 * Filters whether the template loads its Google Fonts.
+	 *
+	 * Return false to keep visitors' browsers from contacting Google (a GDPR
+	 * concern in the EU); the templates then fall back to system fonts, or to
+	 * fonts you self-host through the Custom CSS field.
+	 *
+	 * @param bool   $load          Whether to load Google Fonts. Default true.
+	 * @param string $template_name Active template slug.
+	 */
+	$load_fonts = (bool) apply_filters( 'ccsm_google_fonts', true, $template_name );
+
+	if ( $load_fonts ) {
+		// Preconnect to the Google Fonts hosts (fonts are loaded per template below).
+		echo '<link rel="preconnect" href="https://fonts.googleapis.com">' . "\n";
+		echo '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' . "\n";
+	}
 
 	//print global styles
 	foreach ( $global_styles as $global_style ) {
@@ -755,9 +835,16 @@ function ccsm_style_enqueue( $template_name ) {
 	if ( ! empty( $encript_styles ) ) {
 		foreach ( $encript_styles as $encript_style ) {
 			if ( isset( $encript_style['font'] ) && $encript_style['font'] === 'true' ) {
+				if ( ! $load_fonts ) {
+					continue;
+				}
+				// Printed non-blocking by ccsm_async_font_tag(): the text renders
+				// in a fallback font straight away and swaps when the font lands,
+				// which display=swap already asked for.
+				$font_handle = 'ccsm-font-' . strtolower( $encript_style['name'] );
 				// phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- external Google Fonts URL.
-				wp_register_style( $encript_style['name'], $encript_style['location'] . '&display=swap', array(), null );
-				wp_print_styles( $encript_style['name'] );
+				wp_register_style( $font_handle, $encript_style['location'] . '&display=swap', array(), null );
+				wp_print_styles( $font_handle );
 			} elseif ( isset( $encript_style['shared'] ) && 'true' === $encript_style['shared'] ) {
 				// One shared copy for every template, resolved from assets/.
 				wp_register_style( 'ccsm-' . $encript_style['name'], ccsm_style_url( $encript_style['location'] ), array(), CCSM_VERSION );
@@ -772,6 +859,29 @@ function ccsm_style_enqueue( $template_name ) {
 }
 
 /**
+ * Load the Google Fonts stylesheet without blocking the first paint.
+ *
+ * It is the only render-blocking request left on the page that leaves the
+ * site's own server. The print-media trick downloads it at low priority and
+ * applies it once loaded; <noscript> keeps it for visitors without JS.
+ *
+ * @param string $tag    The <link> tag.
+ * @param string $handle Style handle.
+ * @return string
+ */
+function ccsm_async_font_tag( $tag, $handle ) {
+	if ( 0 !== strpos( $handle, 'ccsm-font-' ) ) {
+		return $tag;
+	}
+
+	$async    = preg_replace( '/media=([\'"])all\1/', 'media="print" onload="this.media=\'all\'"', $tag, 1 );
+	$fallback = preg_replace( '/ id=([\'"])[^\'"]*\1/', '', trim( $tag ), 1 );
+
+	return $async . '<noscript>' . $fallback . "</noscript>\n";
+}
+add_filter( 'style_loader_tag', 'ccsm_async_font_tag', 10, 2 );
+
+/**
  * Print the front-end script before </body>.
  *
  * It used to be printed from the ccsm_header action, and wp_print_scripts()
@@ -779,6 +889,15 @@ function ccsm_style_enqueue( $template_name ) {
  * registration was ignored and 6.5 KB of parser-blocking JS sat in the <head>.
  */
 function ccsm_footer_scripts() {
+	wp_localize_script(
+		'ccsm-frontend',
+		'CCSM_I18N',
+		array(
+			'required'  => __( 'This field is required.', 'colorlib-coming-soon-maintenance' ),
+			/* translators: %s: the launch date, formatted in the visitor's locale, e.g. "December 25, 2026". */
+			'launching' => __( 'Launching on %s.', 'colorlib-coming-soon-maintenance' ),
+		)
+	);
 	wp_print_scripts( 'ccsm-frontend' );
 }
 add_action( 'ccsm_footer', 'ccsm_footer_scripts' );
@@ -817,14 +936,16 @@ function ccsm_customizer_preview_scripts() {
 		'customize-preview'
 	), CCSM_VERSION, true );
 	wp_enqueue_script( 'colorlib-ccsm-customizer-preview' );
-	// Not enqueued here: core adds customize-selective-refresh in the preview
-	// itself when partials are registered, together with the data the script
-	// expects. Enqueuing it separately loaded it without that data.
+	// No selective refresh partials: the page is rendered without wp_head(),
+	// so core's selective refresh never initialises here, and partials with
+	// no render callback would only fall back to a full reload anyway.
+	// customizer-preview.js updates the page in place instead.
 }
 
 
 function ccsm_customizer_scripts() {
 	wp_enqueue_editor();
+	add_action( 'customize_controls_print_footer_scripts', 'ccsm_print_editor_scripts', 50 );
 	wp_register_script( 'colorlib-ccsm-customizer-js', CCSM_URL . 'assets/js/customizer.js', array( 'jquery', 'customize-controls' ), CCSM_VERSION, true );
 	wp_enqueue_script( 'colorlib-ccsm-customizer-js' );
 	wp_register_style( 'colorlib-ccsm-custom-controls-css', CCSM_URL . 'assets/css/ccsm-custom-controls.css', array(), CCSM_VERSION, 'all' );
@@ -836,6 +957,28 @@ function ccsm_customizer_scripts() {
 			'siteurl' => home_url( '/' ),
 		)
 	);
+}
+
+/**
+ * Print TinyMCE and the classic editor settings in the Customizer.
+ *
+ * wp_enqueue_editor() prints them on admin_print_footer_scripts, which
+ * customize.php never fires. Core's widgets panel fires it for its own
+ * reasons, so the Heading, Content and Footer editors only worked on themes
+ * with widget areas; on block themes they were a bare textarea of raw HTML.
+ */
+function ccsm_print_editor_scripts() {
+	// The widgets panel already printed them; doing it twice loads TinyMCE twice.
+	if ( did_action( 'admin_print_footer_scripts' ) ) {
+		return;
+	}
+
+	if ( ! class_exists( '_WP_Editors', false ) || ! method_exists( '_WP_Editors', 'print_default_editor_scripts' ) ) {
+		return;
+	}
+
+	_WP_Editors::force_uncompressed_tinymce();
+	_WP_Editors::print_default_editor_scripts();
 }
 
 /**
@@ -942,68 +1085,85 @@ function ccsm_icon( $name, $classes = '', $label = '' ) {
 	);
 }
 
-// Timer and countdown date display function
-function ccsm_counter_dates( $timerDate ) {
-	if ( $timerDate ) {
-		$date = DateTime::createFromFormat( 'Y-m-d H:i:s', $timerDate );
-	} else {
-		$date = DateTime::createFromFormat( 'Y-m-d H:i:s', gmdate( 'Y-m-d H:i:s', strtotime( '+1 month' ) ) );
+/**
+ * Countdown values for the configured launch date.
+ *
+ * The Customizer's date control is labelled with the site's timezone, so the
+ * stored value is site-local time. It used to be compared with UTC on the
+ * server and rebuilt in each visitor's own timezone in the browser, so the
+ * countdown ended at a different moment for every visitor, and at the wrong
+ * one for all of them unless the site ran on UTC.
+ *
+ * @param string $timer_date 'Y-m-d H:i:s' in the site's timezone.
+ * @return array {
+ *     @type array      $template Initial digits: days, hours, minutes, seconds.
+ *     @type array|bool $script   array( 'target' => ms since the epoch ), or false once passed.
+ *     @type bool       $expired  Whether the launch date has passed.
+ * }
+ */
+function ccsm_counter_dates( $timer_date ) {
+	$date = $timer_date ? DateTimeImmutable::createFromFormat( 'Y-m-d H:i:s', (string) $timer_date, wp_timezone() ) : false;
+
+	// createFromFormat() returns false on a malformed stored timer value.
+	if ( ! $date instanceof DateTimeImmutable ) {
+		$date = new DateTimeImmutable( '+1 month', wp_timezone() );
 	}
 
-	// createFromFormat() returns false on a malformed stored timer value;
-	// passing false to DateTime::diff() is a fatal TypeError on PHP 8+.
-	if ( ! $date instanceof DateTime ) {
-		$date = new DateTime( gmdate( 'Y-m-d H:i:s', strtotime( '+1 month' ) ) );
+	// Plain seconds rather than DateTime::diff(), which miscounts hours across
+	// a DST change in some PHP versions. This is the same arithmetic the
+	// front-end script runs every second.
+	$remaining = $date->getTimestamp() - time();
+
+	if ( $remaining <= 0 ) {
+		return array(
+			'template' => array(
+				'days'    => '0',
+				'hours'   => '00',
+				'minutes' => '00',
+				'seconds' => '00',
+			),
+			'script'   => false,
+			'expired'  => true,
+		);
 	}
 
-	$cDate = new DateTime( gmdate( 'Y-m-d H:i:s' ) );
+	return array(
+		'template' => array(
+			'days'    => (string) intdiv( $remaining, DAY_IN_SECONDS ),
+			'hours'   => sprintf( '%02d', intdiv( $remaining % DAY_IN_SECONDS, HOUR_IN_SECONDS ) ),
+			'minutes' => sprintf( '%02d', intdiv( $remaining % HOUR_IN_SECONDS, MINUTE_IN_SECONDS ) ),
+			'seconds' => sprintf( '%02d', $remaining % MINUTE_IN_SECONDS ),
+		),
+		// An absolute instant, so every visitor counts down to the same moment.
+		'script'   => array( 'target' => $date->getTimestamp() * 1000 ),
+		'expired'  => false,
+	);
+}
 
-	$interval = $cDate->diff( $date );
-
-	if ( $date > $cDate ) {
-
-		//template needed info
-		$days    = $interval->format( '%a' );
-		$hours   = $interval->format( '%H' );
-		$minutes = $interval->format( '%I' );
-		$seconds = $interval->format( '%S' );
-		//script needed info
-		$year  = $date->format( 'Y' );
-		$month = $date->format( 'm' );
-		$day   = $date->format( 'd' );
-		$hour = $date->format('H');
-		$minute = $date->format('i');
-        $second = $date->format('s');
-
-		$dates['template'] = array(
-			'days'    => $days,
-			'hours'   => $hours,
-			'minutes' => $minutes,
-			'seconds' => $seconds
-		);
-
-		$dates['script'] = array(
-			'year'   => $year,
-			'month'  => $month,
-			'day'    => $day,
-			'hour'   => $hour,
-			'minute' => $minute,
-			'second' => $second
-		);
-
-
-	} else {
-		$dates['template'] = array(
-			'days'    => '0',
-			'hours'   => '0',
-			'minutes' => '0',
-			'seconds' => '0'
-		);
-		$dates['script']   = false;
-
+/**
+ * Print the countdown target for ccsm-frontend.js.
+ *
+ * @param string $activation   The timer activation setting ('1' when on).
+ * @param array  $dates        Return value of ccsm_counter_dates().
+ */
+function ccsm_countdown_script( $activation, $dates ) {
+	if ( '1' !== $activation || empty( $dates['script'] ) ) {
+		return;
 	}
 
-	return $dates;
+	printf( "<script>window.CCSM_COUNTDOWN = %s;</script>\n", wp_json_encode( $dates['script'] ) );
+}
+
+/**
+ * A launch date one month from now, in the site's timezone.
+ *
+ * Used as the default and as the fallback for an unparseable value. It used
+ * to be built with gmdate(), then read back as site-local time.
+ *
+ * @return string 'Y-m-d H:i:s'.
+ */
+function ccsm_default_launch_date() {
+	return wp_date( 'Y-m-d H:i:s', strtotime( '+1 month' ) );
 }
 
 //check if default settings are stored in db, else store them
@@ -1029,7 +1189,7 @@ function ccsm_defaults() {
 		'colorlib_coming_soon_timer_activation'      => '1',
 		'colorlib_coming_soon_subscribe'             => '',
 		'colorlib_coming_soon_template_selection'    => 'template_01',
-		'colorlib_coming_soon_timer_option'          => gmdate( 'Y-m-d H:i:s', strtotime( '+1 month' ) ),
+		'colorlib_coming_soon_timer_option'          => ccsm_default_launch_date(),
 		'colorlib_coming_soon_plugin_logo'           => CCSM_URL . 'assets/images/logo.jpg',
 		'colorlib_coming_soon_page_heading'          => 'Something <strong>really good</strong> is coming <strong>very soon</strong>',
 		'colorlib_coming_soon_page_content'          => 'If you have something new you\'re looking to launch, you\'re going to want to start building a community of people interested in what you\'re launching.',
@@ -1357,4 +1517,4 @@ function ccsm_ajax_dismiss_ga() {
 add_action( 'wp_ajax_ccsm-ga-notice_dismiss', 'ccsm_ajax_dismiss_ga' );
 
 //Loading Plugin Theme Customizer Options
-require_once( 'includes/class-ccsm-customizer.php' );
+require_once CCSM_PATH . 'includes/class-ccsm-customizer.php';

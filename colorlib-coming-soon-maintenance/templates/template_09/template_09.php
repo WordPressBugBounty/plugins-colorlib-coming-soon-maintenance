@@ -44,7 +44,7 @@ if ( ccsm_template_has_text_color() ) {
             <div class="wrappic1 m-r-30 m-t-10 m-b-10">
 				<?php if ( $ccsm_logo_url ) {
 					?>
-                    <a href="<?php echo esc_url( site_url() ); ?>" class="logo-link"><img
+                    <a href="<?php echo esc_url( home_url( '/' ) ); ?>" class="logo-link"><img
                                 src="<?php echo esc_url( $ccsm_logo_url ); ?>"
                                 alt="<?php echo esc_attr( get_bloginfo( 'name' ) ); ?>"></a>
 					<?php
@@ -161,15 +161,4 @@ if ( is_customize_preview() ) {
 	<?php
 }
 ?>
-<?php if ( $ccsm_counter_activation == '1' && $ccsm_dates['script'] != false ) { ?>
-    <script>
-        window.CCSM_COUNTDOWN = {
-            year: <?php echo wp_json_encode( $ccsm_dates['script']['year'] ); ?>,
-            month: <?php echo wp_json_encode( $ccsm_dates['script']['month'] ); ?>,
-            day: <?php echo wp_json_encode( $ccsm_dates['script']['day'] ); ?>,
-            hour: <?php echo wp_json_encode( $ccsm_dates['script']['hour'] ); ?>,
-            minute: <?php echo wp_json_encode( $ccsm_dates['script']['minute'] ); ?>,
-            second: <?php echo wp_json_encode( $ccsm_dates['script']['second'] ); ?>
-        };
-    </script>
-<?php } ?>
+<?php ccsm_countdown_script( $ccsm_counter_activation, $ccsm_dates ); ?>

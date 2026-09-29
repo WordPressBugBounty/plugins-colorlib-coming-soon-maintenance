@@ -5,6 +5,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 $ccsm_options = ccsm_get_options();
+
+/*
+ * This shell never calls wp_head(), so wp_enqueue_scripts never fires in the
+ * Customizer preview - and that is where core hooks the data its selective
+ * refresh script reads. Other plugins load that script in every preview, and
+ * without the data it throws a ReferenceError. Export the data ourselves.
+ */
+if ( is_customize_preview() && isset( $GLOBALS['wp_customize'] ) ) {
+	add_action( 'wp_footer', array( $GLOBALS['wp_customize']->selective_refresh, 'export_preview_data' ), 1000 );
+}
 ?>
 <!DOCTYPE html>
 <html <?php language_attributes(); ?>>
@@ -59,6 +69,17 @@ $ccsm_options = ccsm_get_options();
 	}
 
 	$ccsm_counter_activation = $ccsm_options['colorlib_coming_soon_timer_activation'];
+
+	// A countdown frozen at zero reads as a broken page, so drop it once the
+	// launch date has passed. The Customizer keeps showing it: that is where
+	// the admin notices the date needs moving.
+	if ( '1' === $ccsm_counter_activation && ! is_customize_preview() ) {
+		$ccsm_launch = ccsm_counter_dates( $ccsm_options['colorlib_coming_soon_timer_option'] );
+		if ( $ccsm_launch['expired'] ) {
+			$ccsm_counter_activation = '';
+		}
+	}
+
 	do_action( 'ccsm_header', $ccsm_template );
 	ccsm_preload_background( $ccsm_options );
 
